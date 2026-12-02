@@ -1,6 +1,8 @@
 # Issue #14 — Deploy and teardown workflows (OIDC)
 
-> Phase 1 · ADRs: 0016, 0040 (Azure OpenAI may stay — later), 0041, 0050.
+> Phase 1 · ADRs: 0016, 0040 (Azure OpenAI may stay — later), 0041, 0050, **0054**.
+>
+> **Decision (owner): option A.** `rg-policydesk` and its role assignments stay. Teardown deletes only the resources inside it. Do **not** use `azd down` for teardown — it deletes the group and the deploy rights with it.
 
 ## 1. What you build
 
