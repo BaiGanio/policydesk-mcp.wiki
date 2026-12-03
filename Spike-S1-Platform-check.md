@@ -58,7 +58,7 @@ dotnet new install xunit.v3.templates                 # once per machine
 **What changed in Aspire 17 (vs. older guides):**
 - `aspire-empty` now makes a **single file** (`apphost.cs`). No `.slnx`, no AppHost project, no ServiceDefaults. Use `aspire-starter` and delete the demo projects (Step 1).
 - `aspire new` fails if the output folder has files in it. Let it make the folder.
-- The starter makes `Spike.sln`, not `.slnx`. `dotnet sln migrate` converts it.
+- The starter makes `Spike.sln`, not `.slnx`. Step 1 converts it to `Spike.slnx` and **deletes `Spike.sln`**. After Step 1, use only `Spike.slnx` (for example `dotnet build Spike.slnx`).
 - The AppHost finds projects by **path**: `AddDotnetProject("api", "../Spike.Api/Spike.Api.csproj")`. No project reference from AppHost to the API.
 - All projects target `net10.0`. The templates for the API and tests need `-f net10.0`; with SDK 11 they would default to `net11.0`.
 - `Aspire.Hosting.Keycloak` is preview only: add it with `--prerelease`.
@@ -75,7 +75,7 @@ cd s1
 # remove the demo projects of the starter template
 rm -rf Spike.Web Spike.ApiService
 dotnet sln Spike.sln remove Spike.Web/Spike.Web.csproj Spike.ApiService/Spike.ApiService.csproj
-dotnet sln Spike.sln migrate && rm Spike.sln                      # Spike.sln → Spike.slnx
+dotnet sln Spike.sln migrate && rm Spike.sln                      # Spike.sln → Spike.slnx; Spike.sln is gone from here on
 
 # our API
 dotnet new web -n Spike.Api -f net10.0
@@ -100,6 +100,8 @@ builder.Build().Run();
 ```
 
 Check: `dotnet build Spike.slnx` → `Build succeeded`, 0 errors.
+
+> From here on, the solution file is **`Spike.slnx`**. `dotnet build Spike.sln` fails with `MSB1009: Project file does not exist`, because Step 1 deleted that file.
 
 ### Step 2 — The AppHost (P1, P10)
 
