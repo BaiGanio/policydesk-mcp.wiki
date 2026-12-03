@@ -36,7 +36,7 @@ s1/
 
 | Tool | Check | Why |
 |---|---|---|
-| .NET SDK 11 | `dotnet --version` → `11.0.x` | ADR-0004 |
+| .NET SDK 10 or 11 | `dotnet --version` → `10.0.x` or `11.0.x`. All projects target **`net10.0`** | ADR-0004 (owner: .NET 10 for the spike) |
 | Aspire CLI | `aspire --version` | ADR-0005 |
 | Docker Desktop | Settings → General → **"Use Rosetta for x86/amd64 emulation"** ON | SQL Server images are amd64 only |
 | Node.js | `npx --version` | MCP Inspector |
@@ -60,7 +60,7 @@ dotnet new install xunit.v3.templates                 # once per machine
 - `aspire new` fails if the output folder has files in it. Let it make the folder.
 - The starter makes `Spike.sln`, not `.slnx`. `dotnet sln migrate` converts it.
 - The AppHost finds projects by **path**: `AddDotnetProject("api", "../Spike.Api/Spike.Api.csproj")`. No project reference from AppHost to the API.
-- The AppHost and ServiceDefaults target `net10.0` (template). The API and tests target `net11.0`. This builds fine.
+- All projects target `net10.0`. The templates for the API and tests need `-f net10.0`; with SDK 11 they would default to `net11.0`.
 - `Aspire.Hosting.Keycloak` is preview only: add it with `--prerelease`.
 
 ## 3. Steps
@@ -78,13 +78,11 @@ dotnet sln Spike.sln remove Spike.Web/Spike.Web.csproj Spike.ApiService/Spike.Ap
 dotnet sln Spike.sln migrate && rm Spike.sln                      # Spike.sln → Spike.slnx
 
 # our API
-dotnet new web -n Spike.Api
+dotnet new web -n Spike.Api -f net10.0
 dotnet add Spike.Api reference Spike.ServiceDefaults
 
-# our tests: xUnit v3 template offers net10.0 at most; Spike.Api is net11.0,
-# and a net10.0 project cannot reference a net11.0 project → switch to net11.0
+# our tests (xUnit v3)
 dotnet new xunit3 -n Spike.Tests -f net10.0                        # also writes global.json (test runner)
-sed -i '' 's/net10.0/net11.0/' Spike.Tests/Spike.Tests.csproj
 rm Spike.Tests/UnitTest1.cs
 dotnet add Spike.Tests reference Spike.Api
 
@@ -146,7 +144,7 @@ Run: `aspire run` → open the dashboard link → all resources green = **P1**.
 
 ### Step 3 — EF Core with a vector column (P3)
 
-Package (Api). It brings EF Core SqlServer 11 and Microsoft.Data.SqlClient 7.x with it:
+Package (Api). It brings EF Core SqlServer 10 and Microsoft.Data.SqlClient 7.x with it:
 
 ```bash
 dotnet add Spike.Api package Aspire.Microsoft.EntityFrameworkCore.SqlServer
@@ -403,8 +401,6 @@ Only the Testcontainers test in Step 6. Spikes prove facts, not features.
 
 - Pin the exact package versions that worked → Phase 1 issue #3 (`Directory.Packages.props`).
 - Note the Aspire commands that differed from this guide → fix this guide.
-- xUnit v3 template: check if a later version offers `net11.0`; then drop the `sed` line.
-
 ## 7. After the spike — commit message
 
 Spike code is not committed. For the doc updates (ADR statuses, guide fixes):
