@@ -41,32 +41,77 @@ s1/
 | Docker Desktop | Settings → General → **"Use Rosetta for x86/amd64 emulation"** ON | SQL Server images are amd64 only |
 | Node.js | `npx --version` | MCP Inspector |
 | Azure CLI + azd | `az version`, `azd version` | P8, P9 |
+| xUnit v3 templates | `dotnet new list xunit3` | Step 1 (tests) |
 | Budget alert | Azure portal → Cost Management → Budgets → **€1**, alert at 100% | €0 rule — do this **before** P8/P9 |
 
-> Exact template and command names change between Aspire versions. If a command below fails, run `aspire --help` / `aspire new --help` and note the difference in the issue result. That is part of the spike.
+Install what is missing (macOS):
+
+```bash
+brew tap azure/azd && brew install azd                # azd → /opt/homebrew/bin/azd
+curl -sSL https://aspire.dev/install.sh | bash        # aspire → ~/.aspire/bin/aspire
+source ~/.zshrc                                       # or open a new terminal
+dotnet new install xunit.v3.templates                 # once per machine
+```
+
+> Checked on 2026-12-03 with **Aspire CLI 17.0.0** and **.NET SDK 11.0.100**. Exact template and command names change between Aspire versions. If a command below fails, run `aspire --help` / `aspire new --help` and note the difference in the issue result. That is part of the spike.
+
+**What changed in Aspire 17 (vs. older guides):**
+- `aspire-empty` now makes a **single file** (`apphost.cs`). No `.slnx`, no AppHost project, no ServiceDefaults. Use `aspire-starter` and delete the demo projects (Step 1).
+- `aspire new` fails if the output folder has files in it. Let it make the folder.
+- The starter makes `Spike.sln`, not `.slnx`. `dotnet sln migrate` converts it.
+- The AppHost finds projects by **path**: `AddDotnetProject("api", "../Spike.Api/Spike.Api.csproj")`. No project reference from AppHost to the API.
+- The AppHost and ServiceDefaults target `net10.0` (template). The API and tests target `net11.0`. This builds fine.
+- `Aspire.Hosting.Keycloak` is preview only: add it with `--prerelease`.
 
 ## 3. Steps
 
 ### Step 1 — Create the solution (P10 starts here)
 
 ```bash
-mkdir -p ~/spikes/s1 && cd ~/spikes/s1
-aspire new          # pick the "starter"/empty AppHost template; name it Spike
+mkdir -p ~/spikes && cd ~/spikes
+aspire new aspire-starter -n Spike -o s1 --suppress-agent-init   # "no" to Redis / test project if asked
+cd s1
+
+# remove the demo projects of the starter template
+rm -rf Spike.Web Spike.ApiService
+dotnet sln Spike.sln remove Spike.Web/Spike.Web.csproj Spike.ApiService/Spike.ApiService.csproj
+dotnet sln Spike.sln migrate && rm Spike.sln                      # Spike.sln → Spike.slnx
+
+# our API
 dotnet new web -n Spike.Api
-dotnet new xunit -n Spike.Tests     # xUnit v3 template if offered
+dotnet add Spike.Api reference Spike.ServiceDefaults
+
+# our tests: xUnit v3 template offers net10.0 at most; Spike.Api is net11.0,
+# and a net10.0 project cannot reference a net11.0 project → switch to net11.0
+dotnet new xunit3 -n Spike.Tests -f net10.0                        # also writes global.json (test runner)
+sed -i '' 's/net10.0/net11.0/' Spike.Tests/Spike.Tests.csproj
+rm Spike.Tests/UnitTest1.cs
+dotnet add Spike.Tests reference Spike.Api
+
 dotnet sln Spike.slnx add Spike.Api Spike.Tests
 ```
 
-Reference ServiceDefaults from `Spike.Api` and add the API to the AppHost project:
+Replace `Spike.AppHost/AppHost.cs` with a minimal version for now:
 
-```bash
-dotnet add Spike.Api reference Spike.ServiceDefaults
-dotnet add Spike.AppHost reference Spike.Api
+```csharp
+var builder = DistributedApplication.CreateBuilder(args);
+
+builder.AddDotnetProject("api", "../Spike.Api/Spike.Api.csproj");
+
+builder.Build().Run();
 ```
+
+Check: `dotnet build Spike.slnx` → `Build succeeded`, 0 errors.
 
 ### Step 2 — The AppHost (P1, P10)
 
-Packages (AppHost): `Aspire.Hosting.SqlServer`, `Aspire.Hosting.Azure.ServiceBus`, `Aspire.Hosting.Keycloak` (may be preview).
+Packages (AppHost):
+
+```bash
+dotnet add Spike.AppHost package Aspire.Hosting.SqlServer
+dotnet add Spike.AppHost package Aspire.Hosting.Azure.ServiceBus
+dotnet add Spike.AppHost package Aspire.Hosting.Keycloak --prerelease   # no stable version yet
+```
 
 ```csharp
 // Spike.AppHost/AppHost.cs
@@ -84,7 +129,7 @@ bus.AddServiceBusQueue("claim-events");
 // Keycloak — only "does it start?" in this spike
 builder.AddKeycloak("keycloak", 8080);
 
-builder.AddProject<Projects.Spike_Api>("api")
+builder.AddDotnetProject("api", "../Spike.Api/Spike.Api.csproj")
        .WithReference(sql).WaitFor(sql)
        .WithReference(bus).WaitFor(bus);
 
@@ -101,7 +146,11 @@ Run: `aspire run` → open the dashboard link → all resources green = **P1**.
 
 ### Step 3 — EF Core with a vector column (P3)
 
-Packages (Api): `Aspire.Microsoft.EntityFrameworkCore.SqlServer` (or `Microsoft.EntityFrameworkCore.SqlServer` 10+).
+Package (Api). It brings EF Core SqlServer 11 and Microsoft.Data.SqlClient 7.x with it:
+
+```bash
+dotnet add Spike.Api package Aspire.Microsoft.EntityFrameworkCore.SqlServer
+```
 
 ```csharp
 // Spike.Api/Chunk.cs
@@ -130,6 +179,9 @@ public sealed class SpikeDb(DbContextOptions<SpikeDb> options) : DbContext(optio
 
 ```csharp
 // Spike.Api/Program.cs (part 1)
+using Microsoft.Data.SqlTypes;
+using Microsoft.EntityFrameworkCore;
+
 var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();                                   // OpenTelemetry, health
 builder.AddSqlServerDbContext<SpikeDb>("spikedb");              // name = AppHost database name
@@ -160,6 +212,8 @@ app.MapGet("/vector-test", async (SpikeDb db) =>
         .Select(c => c.Text)
         .ToListAsync();                                          // expect: lost luggage, delayed flight
 });
+
+app.Run();                                                        // keep this the last line; parts 2-3 go above it
 ```
 
 Call `GET /vector-test` → `["lost luggage","delayed flight"]` = **P3**.
@@ -167,7 +221,11 @@ Open the trace in the dashboard → one trace with the HTTP span and the SQL spa
 
 ### Step 4 — Service Bus round trip (P4)
 
-Package (Api): `Aspire.Azure.Messaging.ServiceBus`.
+Package (Api):
+
+```bash
+dotnet add Spike.Api package Aspire.Azure.Messaging.ServiceBus
+```
 
 ```csharp
 // Program.cs (part 2) — before builder.Build()
@@ -191,7 +249,11 @@ app.MapPost("/bus-test", async (Azure.Messaging.ServiceBus.ServiceBusClient clie
 
 ### Step 5 — One MCP tool (P5)
 
-Package (Api): `ModelContextProtocol.AspNetCore` (2.x).
+Package (Api), 2.x:
+
+```bash
+dotnet add Spike.Api package ModelContextProtocol.AspNetCore
+```
 
 ```csharp
 // Spike.Api/PingTool.cs
@@ -219,7 +281,11 @@ Run MCP Inspector: `npx @modelcontextprotocol/inspector` → transport **Streama
 
 ### Step 6 — Testcontainers test (P6)
 
-Packages (Tests): `Testcontainers.MsSql`, `Microsoft.EntityFrameworkCore.SqlServer`, project reference to `Spike.Api`.
+Package (Tests). EF Core comes through the `Spike.Api` reference from Step 1:
+
+```bash
+dotnet add Spike.Tests package Testcontainers.MsSql
+```
 
 ```csharp
 // Spike.Tests/VectorQueryTests.cs
@@ -229,8 +295,7 @@ using Testcontainers.MsSql;
 
 public sealed class VectorQueryTests : IAsyncLifetime
 {
-    private readonly MsSqlContainer _sql = new MsSqlBuilder()
-        .WithImage("mcr.microsoft.com/mssql/server:2025-latest")
+    private readonly MsSqlContainer _sql = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2025-latest")
         .Build();
 
     public async ValueTask InitializeAsync() => await _sql.StartAsync();
@@ -239,30 +304,35 @@ public sealed class VectorQueryTests : IAsyncLifetime
     [Fact]
     public async Task Nearest_chunk_is_returned_first()
     {
+        var ct = TestContext.Current.CancellationToken;          // xUnit v3: lets the runner cancel the test
         var options = new DbContextOptionsBuilder<SpikeDb>()
             .UseSqlServer(_sql.GetConnectionString()).Options;
         await using var db = new SpikeDb(options);
-        await db.Database.EnsureCreatedAsync();
+        await db.Database.EnsureCreatedAsync(ct);
         db.Chunks.AddRange(
             new() { Text = "lost luggage", Embedding = new(new float[] { 1f, 0f, 0f }) },
             new() { Text = "car accident", Embedding = new(new float[] { 0f, 1f, 0f }) });
-        await db.SaveChangesAsync();
+        await db.SaveChangesAsync(ct);
 
         var q = new SqlVector<float>(new float[] { 1f, 0f, 0f });
         var first = await db.Chunks
             .OrderBy(c => EF.Functions.VectorDistance("cosine", c.Embedding, q))
-            .Select(c => c.Text).FirstAsync();
+            .Select(c => c.Text).FirstAsync(ct);
 
         Assert.Equal("lost luggage", first);
     }
 }
 ```
 
-`dotnet test` green = **P6**. (One test is enough: spike, ADR-0052.)
+`dotnet test --solution Spike.slnx` green = **P6**. (One test is enough: spike, ADR-0052.)
 
 ### Step 7 — Compose export (P7)
 
-Add the Docker Compose publisher to the AppHost (package `Aspire.Hosting.Docker`), then publish:
+Add the Docker Compose publisher to the AppHost, then publish:
+
+```bash
+dotnet add Spike.AppHost package Aspire.Hosting.Docker
+```
 
 ```csharp
 builder.AddDockerComposeEnvironment("compose");   // in AppHost.cs
@@ -274,6 +344,7 @@ cd compose-out && docker compose up
 ```
 
 All containers start = **P7**. Note anything you had to fix by hand.
+Check also: is the Service Bus emulator in `docker-compose.yaml`? (A first try also wrote `main.bicep` and a `bus` folder next to it. Write down what you see.)
 
 ### Step 8 — Free Azure SQL with a vector (P8)
 
@@ -305,7 +376,8 @@ Result `lost luggage` = **P8**. Then delete: `az group delete -n rg-policydesk-s
 
 ```bash
 mkdir ~/spikes/s1-azd && cd ~/spikes/s1-azd
-aspire new                         # AppHost + one web project, nothing else
+aspire new aspire-starter -n Hello -o . --suppress-agent-init   # then delete Hello.Web as in Step 1
+# Aspire 17: if azd init does not detect the AppHost, try "aspire deploy --help" and note it
 azd init                           # detects the AppHost
 azd up                             # pick your subscription, region westeurope
 ```
@@ -315,7 +387,7 @@ Then: `azd down --purge`.
 
 ### Step 10 — Explain it (P10)
 
-Write 5–10 lines in the issue result: what `AddProject`, `WithReference`, `WaitFor`, `RunAsEmulator` and `AddServiceDefaults` do. If you can, P10 passes.
+Write 5–10 lines in the issue result: what `AddDotnetProject`, `WithReference`, `WaitFor`, `RunAsEmulator` and `AddServiceDefaults` do. If you can, P10 passes.
 
 ## 4. Tests (budget: 1)
 
@@ -331,6 +403,7 @@ Only the Testcontainers test in Step 6. Spikes prove facts, not features.
 
 - Pin the exact package versions that worked → Phase 1 issue #3 (`Directory.Packages.props`).
 - Note the Aspire commands that differed from this guide → fix this guide.
+- xUnit v3 template: check if a later version offers `net11.0`; then drop the `sed` line.
 
 ## 7. After the spike — commit message
 
